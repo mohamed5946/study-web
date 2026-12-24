@@ -34,6 +34,7 @@
     .book-card:hover { transform: translateY(-10px) scale(1.025); box-shadow: 0 28px 55px rgba(0,0,0,0.62); }
     .view-panel { animation: viewFadeIn 0.32s cubic-bezier(0.22,1,0.36,1) forwards; }
     @keyframes viewFadeIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
+    .quiz-card-enter { animation: viewFadeIn 0.35s cubic-bezier(0.22,1,0.36,1) both; }
     .page-flip-enter { animation: pageFlip 0.4s cubic-bezier(0.22,1,0.36,1) forwards; transform-origin: right center; }
     @keyframes pageFlip { from { opacity: 0; transform: perspective(1000px) rotateY(-7deg) translateX(-12px); } to { opacity: 1; transform: perspective(1000px) rotateY(0) translateX(0); } }
     .flow-dash { stroke-dasharray: 7 6; animation: dashMove 1.2s linear infinite; }
@@ -601,7 +602,7 @@
     let currentChapterIdx = 0;
     let currentReaderMode = 'full';
     let currentExamMode = 'quiz';
-    let examSession = { quizSize: 15, questions: [], answers: {}, revealed: {}, submitted: false, filterTag: 'all', searchQuery: '', revealAllBank: false };
+    let examSession = { quizSize: 30, questions: [], answers: {}, revealed: {}, submitted: false, filterTag: 'all', searchQuery: '', revealAllBank: false, instantReveal: true, fresh: false };
 
     const audioCtrl = { playing: false, chapterId: null, htmlAudio: null, speed: 1, segs: [], segIdx: 0, timer: null };
 
@@ -990,7 +991,7 @@
               <p class="text-xs sm:text-sm text-black/65 mt-1"><span class="num font-bold text-black">${course.questions.length}</span> سؤال (${course.questionLang==='ar'?'بالعربي':'بالإنجليزي زي الدليل'}) — إجابات مخفية تظهر عند الطلب.</p>
             </div>
             <div class="flex flex-wrap items-center gap-2.5 shrink-0">
-              <button type="button" id="btn-start-exam" class="px-5 py-2.5 rounded-xl text-white font-extrabold text-sm shadow-md" style="background:${course.color}">ابدأ الامتحان</button>
+              <button type="button" id="btn-start-exam" class="px-5 py-2.5 rounded-xl text-white font-extrabold text-sm shadow-md" style="background:${course.color}">ابدأ امتحان عشوائي (<span class="num">${Math.min(30, course.questions.length)}</span> سؤال)</button>
               <button type="button" id="btn-all-questions" class="px-4 py-2.5 rounded-xl bg-white hover:bg-black/5 text-[#121215] border border-black/15 font-bold text-sm">كل الأسئلة (<span class="num">${course.questions.length}</span>)</button>
             </div>
           </div>
@@ -1055,13 +1056,20 @@
       document.getElementById('tab-exam-quiz').className = mode==='quiz' ? 'px-3.5 py-1 rounded-md text-xs font-extrabold bg-white text-[#121215] shadow' : 'px-3.5 py-1 rounded-md text-xs font-bold text-white/75';
       document.getElementById('tab-exam-bank').className = mode==='bank' ? 'px-3.5 py-1 rounded-md text-xs font-extrabold bg-white text-[#121215] shadow' : 'px-3.5 py-1 rounded-md text-xs font-bold text-white/75';
       if (mode === 'quiz') {
-        const picked = shuffle(course.questions).slice(0, Math.min(examSession.quizSize, course.questions.length));
-        const pool = [...new Set(course.questions.map(q => q.answerText).filter(t => t && t !== 'جميع ما سبق' && t !== 'True' && t !== 'False'))];
+        const seenStems = new Set();
+        const uniqueQuestions = shuffle(course.questions).filter(q => { if (seenStems.has(q.q)) return false; seenStems.add(q.q); return true; });
+        const picked = uniqueQuestions.slice(0, Math.min(examSession.quizSize, uniqueQuestions.length));
+        const cleanPool = list => [...new Set(list.map(q => q.answerText).filter(t => t && t !== 'جميع ما سبق' && t !== 'True' && t !== 'False'))];
         examSession.questions = picked.map(it => {
-          const opts = it.options ? it.options : shuffle([it.answerText, ...shuffle(pool.filter(x => x !== it.answerText)).slice(0, 3)]);
+          if (it.options) return { ...it, options: it.options, correctIndex: it.options.indexOf(it.answerText) };
+          const twinAnswers = new Set(course.questions.filter(q => q.q === it.q).map(q => q.answerText));
+          const samePage = cleanPool(course.questions.filter(q => q.tag === it.tag)).filter(x => !twinAnswers.has(x));
+          const rest = cleanPool(course.questions).filter(x => !twinAnswers.has(x) && !samePage.includes(x));
+          const distractors = [...shuffle(samePage), ...shuffle(rest)].slice(0, 3);
+          const opts = shuffle([it.answerText, ...distractors]);
           return { ...it, options: opts, correctIndex: opts.indexOf(it.answerText) };
         });
-        examSession.answers = {}; examSession.revealed = {}; examSession.submitted = false;
+        examSession.answers = {}; examSession.revealed = {}; examSession.submitted = false; examSession.fresh = true;
       } else {
         examSession.questions = course.questions; examSession.revealed = {}; examSession.filterTag = 'all'; examSession.searchQuery = ''; examSession.revealAllBank = false;
       }
@@ -1079,19 +1087,28 @@
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-black/10 pb-4 mb-6">
               <div><span class="num text-xs font-bold px-2.5 py-0.5 rounded text-white" style="background:${course.color}">${course.code}</span><h1 class="text-xl sm:text-2xl font-black mt-1.5">امتحان عشوائي (<span class="num">${total}</span> سؤال)</h1></div>
               <div class="flex flex-wrap items-center gap-2">
-                ${[10,15,25].filter(s=>s<=course.questions.length||s===10).map(s=>`<button type="button" data-quiz-size="${s}" class="num px-2.5 py-1.5 rounded-lg text-xs font-bold border ${examSession.quizSize===s?'text-white border-transparent':'bg-white text-black/70 border-black/15'}" style="${examSession.quizSize===s?`background:${course.color}`:''}">${s}</button>`).join('')}
-                <button type="button" id="btn-reshuffle-exam" class="px-3.5 py-1.5 rounded-lg bg-black/5 hover:bg-black/10 text-xs font-extrabold">تغيير الأسئلة ↻</button>
+                ${[10,20,30].filter(s=>s<=course.questions.length).map(s=>`<button type="button" data-quiz-size="${s}" class="num px-2.5 py-1.5 rounded-lg text-xs font-bold border ${examSession.quizSize===s?'text-white border-transparent':'bg-white text-black/70 border-black/15'}" style="${examSession.quizSize===s?`background:${course.color}`:''}">${s}</button>`).join('')}
+                <button type="button" data-quiz-size="all" class="px-2.5 py-1.5 rounded-lg text-xs font-bold border ${examSession.quizSize>=course.questions.length?'text-white border-transparent':'bg-white text-black/70 border-black/15'}" style="${examSession.quizSize>=course.questions.length?`background:${course.color}`:''}">الكل (<span class="num">${course.questions.length}</span>)</button>
+                <button type="button" data-reshuffle-exam class="px-3.5 py-1.5 rounded-lg bg-black/5 hover:bg-black/10 text-xs font-extrabold">أسئلة جديدة ↻</button>
               </div>
             </div>
-            ${examSession.submitted ? `<div class="p-5 rounded-xl mb-6 text-white flex flex-wrap items-center justify-between gap-4" style="background:${course.color}"><div><div class="text-xs font-bold opacity-85">نتيجتك</div><div class="num text-3xl font-black">${ok} / ${total} (${pct}%)</div></div><div class="text-sm font-bold">${pct>=80?'ممتاز جداً!':'راجع الإجابات الصح بالشرح تحت'}</div></div>` : ''}
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+              <label class="flex items-center gap-2 text-xs sm:text-sm font-bold text-black/75 cursor-pointer select-none">
+                <input type="checkbox" id="chk-instant-reveal" ${examSession.instantReveal?'checked':''} class="w-4 h-4 rounded accent-emerald-600" />
+                إظهار الإجابة والشرح فورًا بعد حل كل سؤال
+              </label>
+              <span class="text-xs font-bold text-black/60">تم حل <span class="num">${ansCount}/${total}</span></span>
+            </div>
+            <div class="h-2 rounded-full bg-black/10 overflow-hidden mb-6"><div class="h-full rounded-full transition-all duration-300" style="width:${total?Math.round((ansCount/total)*100):0}%;background:${course.color}"></div></div>
+            ${examSession.submitted ? `<div class="p-5 rounded-xl mb-6 text-white flex flex-wrap items-center justify-between gap-4" style="background:${course.color}"><div><div class="text-xs font-bold opacity-85">نتيجتك</div><div class="num text-3xl font-black">${ok} / ${total} (${pct}%)</div><div class="text-xs font-bold opacity-90 mt-1">صح <span class="num">${ok}</span> · غلط <span class="num">${ansCount-ok}</span> · من غير إجابة <span class="num">${total-ansCount}</span></div></div><div class="flex flex-col items-start gap-2"><div class="text-sm font-bold">${pct>=80?'ممتاز جداً!':'راجع الإجابات الصح بالشرح تحت'}</div><button type="button" data-reshuffle-exam class="px-4 py-2 rounded-lg bg-white text-[#121215] text-xs font-extrabold shadow">امتحان جديد (<span class="num">${total}</span> سؤال عشوائي)</button></div></div>` : ''}
             <div class="space-y-4">
               ${examSession.questions.map((q,qi)=>{
                 const ch = examSession.answers[qi], rev = examSession.submitted || !!examSession.revealed[qi];
                 return `
-                  <div class="p-4 sm:p-5 rounded-xl bg-white border border-black/10 shadow-sm">
+                  <div class="p-4 sm:p-5 rounded-xl bg-white border border-black/10 shadow-sm ${examSession.fresh?'quiz-card-enter':''}" ${examSession.fresh?`style="animation-delay:${Math.min(qi,14)*45}ms"`:''}>
                     <div class="flex items-center justify-between gap-2 mb-2.5">
                       <span class="num text-xs font-extrabold px-2.5 py-0.5 rounded bg-black/5 text-black/70">Q${qi+1} · ${q.tag}</span>
-                      ${!examSession.submitted?`<button type="button" data-reveal-q="${qi}" class="text-xs font-bold text-black/60 underline">${rev?'إخفاء':'إظهار الإجابة'}</button>`:''}
+                      ${rev && ch!==undefined ? `<span class="text-xs font-extrabold px-2.5 py-0.5 rounded ${ch===q.correctIndex?'bg-emerald-100 text-emerald-800':'bg-red-100 text-red-800'}">${ch===q.correctIndex?'✓ صح':'✗ غلط'}</span>` : ''}
                     </div>
                     <p class="text-base font-bold text-[#121215] mb-3.5 leading-relaxed ${isEn?'ltr-text':''}">${escapeHtml(q.q)}</p>
                     <div class="space-y-2">
@@ -1099,10 +1116,10 @@
                         let cls = 'bg-paper hover:bg-paperDark border-black/10 text-[#18181B]';
                         if (rev) { if (oi===q.correctIndex) cls='bg-emerald-50 border-emerald-500 text-emerald-950 font-bold'; else if (ch===oi) cls='bg-red-50 border-red-400 text-red-900'; }
                         else if (ch===oi) cls='bg-[#18181B] border-[#18181B] text-white font-bold';
-                        return `<button type="button" data-pick-q="${qi}" data-pick-opt="${oi}" ${examSession.submitted?'disabled':''} class="w-full px-4 py-2.5 rounded-lg border text-sm transition flex items-center gap-2.5 ${isEn?'ltr-text':'text-right'} ${cls}"><span class="num w-6 h-6 rounded-md bg-black/10 flex items-center justify-center text-xs font-extrabold shrink-0">${String.fromCharCode(65+oi)}</span><span class="flex-1">${escapeHtml(o)}</span></button>`;
+                        return `<button type="button" data-pick-q="${qi}" data-pick-opt="${oi}" ${(examSession.submitted || (examSession.instantReveal && rev))?'disabled':''} class="w-full px-4 py-2.5 rounded-lg border text-sm transition flex items-center gap-2.5 ${isEn?'ltr-text':'text-right'} ${cls}"><span class="num w-6 h-6 rounded-md bg-black/10 flex items-center justify-center text-xs font-extrabold shrink-0">${String.fromCharCode(65+oi)}</span><span class="flex-1">${escapeHtml(o)}</span></button>`;
                       }).join('')}
                     </div>
-                    ${rev?`<div class="mt-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-950"><strong>الإجابة:</strong> ${escapeHtml(q.answerFull)} — ${escapeHtml(q.explanation)}</div>`:''}
+                    ${rev?`<div class="mt-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-950"><strong>الإجابة الصحيحة:</strong> ${escapeHtml(q.answerFull)}<div class="mt-1 text-emerald-900/80">${q.explanation?escapeHtml(q.explanation):'لا يوجد شرح مسجل لهذا السؤال في الدليل.'}</div></div>`:''}
                   </div>
                 `;
               }).join('')}
@@ -1110,6 +1127,7 @@
             ${!examSession.submitted?`<div class="mt-6 pt-5 border-t border-black/10 flex items-center justify-between"><span class="text-xs font-bold text-black/60">تم حل <span class="num">${ansCount}/${total}</span></span><button type="button" id="btn-submit-exam" class="px-6 py-3 rounded-xl text-white font-extrabold text-sm shadow-lg" style="background:${course.color}">تسليم الامتحان</button></div>`:''}
           </div>
         `;
+        examSession.fresh = false;
       } else {
         const tags = ['all', ...new Set(course.questions.map(q => q.tag))];
         const qStr = examSession.searchQuery.trim().toLowerCase();
@@ -1162,6 +1180,10 @@
     document.getElementById('tab-exam-quiz').addEventListener('click', () => openExam('quiz'));
     document.getElementById('tab-exam-bank').addEventListener('click', () => openExam('bank'));
 
+    document.addEventListener('change', e => {
+      if (e.target.id === 'chk-instant-reveal') { examSession.instantReveal = e.target.checked; renderExamView(); }
+    });
+
     document.addEventListener('input', e => {
       if (e.target.id === 'bank-search-input') {
         examSession.searchQuery = e.target.value; const pos = e.target.selectionStart;
@@ -1202,10 +1224,9 @@
         if (audioCtrl.htmlAudio) audioCtrl.htmlAudio.playbackRate = audioCtrl.speed;
         return;
       }
-      const sz = e.target.closest('[data-quiz-size]'); if (sz) { examSession.quizSize = Number(sz.dataset.quizSize); openExam('quiz'); return; }
-      if (e.target.closest('#btn-reshuffle-exam')) { openExam('quiz'); return; }
-      const pk = e.target.closest('[data-pick-q]'); if (pk && !examSession.submitted) { examSession.answers[Number(pk.dataset.pickQ)] = Number(pk.dataset.pickOpt); renderExamView(); return; }
-      const rq = e.target.closest('[data-reveal-q]'); if (rq) { const i=Number(rq.dataset.revealQ); examSession.revealed[i]=!examSession.revealed[i]; renderExamView(); return; }
+      const sz = e.target.closest('[data-quiz-size]'); if (sz) { examSession.quizSize = sz.dataset.quizSize==='all' ? getCourse(currentCourseId).questions.length : Number(sz.dataset.quizSize); openExam('quiz'); return; }
+      if (e.target.closest('[data-reshuffle-exam]')) { openExam('quiz'); return; }
+      const pk = e.target.closest('[data-pick-q]'); if (pk && !examSession.submitted) { const qi = Number(pk.dataset.pickQ); if (examSession.instantReveal && examSession.revealed[qi]) return; examSession.answers[qi] = Number(pk.dataset.pickOpt); if (examSession.instantReveal) examSession.revealed[qi] = true; renderExamView(); return; }
       if (e.target.closest('#btn-submit-exam')) {
         examSession.submitted = true; const c = getCourse(currentCourseId);
         let ok=0; examSession.questions.forEach((q,i)=>{ if (examSession.answers[i]===q.correctIndex) ok++; });
